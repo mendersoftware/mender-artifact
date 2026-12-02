@@ -3,8 +3,7 @@
 
   "extends": [
     "github>mendersoftware/mendertesting//renovate/common.json5",
-    "github>mendersoftware/mendertesting//renovate/go.json5",
-    "github>mendersoftware/mendertesting//renovate/go-yocto-lts.json5"
+    "github>mendersoftware/mendertesting//renovate/go.json5"
   ],
 
   "reviewers": ["team:client-dependabot-reviewers"],
