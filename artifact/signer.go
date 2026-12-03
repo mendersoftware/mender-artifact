@@ -225,8 +225,7 @@ type SigningMethod struct {
 	Method Crypto
 }
 
-// PKISigner implements public-key encryption and supports X.509-encodded keys.
-// For now both RSA and 256 bits ECDSA are supported.
+// PKISigner signs and verifies messages using PEM-encoded keys.
 type PKISigner struct {
 	signMethod, verifyMethod *SigningMethod
 }
@@ -319,7 +318,10 @@ func GetKeyAndVerifyMethod(keyPEM []byte) (*SigningMethod, error) {
 	case *ecdsa.PublicKey:
 		return &SigningMethod{Key: pub, Method: new(ECDSA256)}, nil
 	default:
-		return nil, errors.Errorf("unsupported public key type: %v", pub)
+		if m, err := mldsaSigningMethod(pub); m != nil || err != nil {
+			return m, err
+		}
+		return nil, errors.Errorf("unsupported public key type: %T", pub)
 	}
 }
 
@@ -369,6 +371,9 @@ func GetKeyAndSignMethod(keyPEM []byte) (*SigningMethod, error) {
 	}
 
 	if err == nil {
+		if m, err := mldsaSigningMethod(key); m != nil || err != nil {
+			return m, err
+		}
 		err = errors.New("unsupported private key type")
 	}
 
