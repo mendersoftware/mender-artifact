@@ -158,6 +158,10 @@ source  path/to/mender-artifact/autocomplete/zsh_autocomplete
 ```
 
 
+## Experimental ML-DSA signing
+
+See [the interoperability preview](Documentation/experimental-ml-dsa.md) for build and test instructions.
+
 ## Contributing
 
 We welcome and ask for your contribution. If you would like to contribute to Mender, please read our guide on how to best get started [contributing code or

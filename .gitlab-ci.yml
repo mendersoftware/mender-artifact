@@ -82,7 +82,14 @@ variables:
 
 test:check-license-source:
   variables:
-    LICENSE_HEADERS_IGNORE_FILES_REGEXP: './artifact/keyfactor/\(signer\|signer_test\)\.go'
+    LICENSE_HEADERS_IGNORE_FILES_REGEXP: './artifact/\(keyfactor/\(signer\|signer_test\)\|signer_mldsa\|signer_mldsa_disabled\|signer_mldsa_test\)\.go'
+  script:
+    # These files declare Apache-2.0 via SPDX without a Northern.tech copyright notice.
+    - |
+      for file in artifact/signer_mldsa.go artifact/signer_mldsa_disabled.go artifact/signer_mldsa_test.go; do
+        grep -Fxq '// SPDX-License-Identifier: Apache-2.0' "$file" || exit 1
+      done
+    - $SCRIPT_PATH/check_license_source_files.sh
 
 build:make:
   image: ${CI_DEPENDENCY_PROXY_DIRECT_GROUP_IMAGE_PREFIX}/golang:1.27-trixie
@@ -205,6 +212,12 @@ test:unit:linux:
     - !reference [.qa-common-network-apt-retry, before_script]
     - apt-get update && apt-get install --quiet --assume-yes
       git make bash dosfstools e2fsprogs gcc mtools musl-dev parted xz-utils libssl-dev
+
+test:unit:linux:mldsa:
+  extends: test:unit:linux
+  variables:
+    TAGS: mender_mldsa
+    COVERAGE_FILE: coverage-linux-mldsa.txt
 
 test:unit:mac:
   extends: .test:unit
