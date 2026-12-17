@@ -70,22 +70,35 @@ func (s *PKCS11Signer) Verify(message, sig []byte) error {
 	return errors.Wrap(err, "failed to verify PKCS#11 signature")
 }
 
-var engineLoadPrivateKeyFunc = openssl.EngineLoadPrivateKey
+var (
+	engineLoadPrivateKeyFunc = openssl.EngineLoadPrivateKey
+	uriLoadPrivateKeyFunc    = openssl.LoadPrivateKeyFromURI
+)
 
-func loadPrivateKey(keyFile string, engineId string) (key openssl.PrivateKey, err error) {
-	if strings.HasPrefix(keyFile, pkcs11URIPrefix) {
-		engine, err := openssl.EngineById(engineId)
-		if err != nil {
-			return nil, err
-		}
-
-		key, err = engineLoadPrivateKeyFunc(engine, keyFile)
-		if err != nil {
-			return nil, err
-		}
-	} else {
+// loadPrivateKey loads a private key identified by a PKCS#11 URI.
+//
+// The OpenSSL ENGINE API (e.g. libp11's "pkcs11" engine) is used when the
+// engine is available, so that existing setups keep working. Otherwise the
+// key is loaded through the OSSL_STORE API, which needs a provider handling
+// "pkcs11:" URIs (e.g. pkcs11-provider) enabled in the OpenSSL configuration.
+// OpenSSL >= 4.0 no longer supports engines, so only the latter works there.
+func loadPrivateKey(keyFile string, engineId string) (openssl.PrivateKey, error) {
+	if !strings.HasPrefix(keyFile, pkcs11URIPrefix) {
 		return nil, errors.New("PKCS#11 URI prefix not found")
 	}
 
+	engine, engineErr := openssl.EngineById(engineId)
+	if engineErr == nil {
+		// Do not retry through the provider if the engine fails to load the
+		// key: a second attempt with a wrong PIN could lock the token.
+		return engineLoadPrivateKeyFunc(engine, keyFile)
+	}
+
+	key, err := uriLoadPrivateKeyFunc(keyFile)
+	if err != nil {
+		return nil, errors.Wrapf(err,
+			"failed to load the key through an OpenSSL provider "+
+				"(%q engine not used: %v)", engineId, engineErr)
+	}
 	return key, nil
 }
