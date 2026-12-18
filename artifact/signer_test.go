@@ -16,8 +16,15 @@ package artifact
 
 import (
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"testing"
+
+	"github.com/minio/sha256-simd"
 
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
@@ -137,6 +144,12 @@ func TestPublicKey(t *testing.T) {
 	assert.IsType(t, &ECDSA256{}, m.Method)
 	assert.IsType(t, &ecdsa.PublicKey{}, m.Key)
 
+	m, err = GetKeyAndVerifyMethod([]byte(PublicECDSA384))
+	assert.NoError(t, err)
+	assert.NotNil(t, m)
+	assert.IsType(t, &ECDSA384{}, m.Method)
+	assert.IsType(t, &ecdsa.PublicKey{}, m.Key)
+
 	m, err = GetKeyAndVerifyMethod([]byte(PublicDSAKey))
 	assert.Error(t, err)
 	assert.Nil(t, m)
@@ -160,6 +173,12 @@ func TestPrivateKey(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, m)
 	assert.IsType(t, &ECDSA256{}, m.Method)
+	assert.IsType(t, &ecdsa.PrivateKey{}, m.Key)
+
+	m, err = GetKeyAndSignMethod([]byte(PrivateECDSA384))
+	assert.NoError(t, err)
+	assert.NotNil(t, m)
+	assert.IsType(t, &ECDSA384{}, m.Method)
 	assert.IsType(t, &ecdsa.PrivateKey{}, m.Key)
 
 	m, err = GetKeyAndSignMethod([]byte(PrivateDSAKey))
@@ -265,4 +284,151 @@ func TestECDSARaw(t *testing.T) {
 	err = r.Verify([]byte("my message"), []byte("signature longer than the 72 bytes for 256 means that we definitely are having something we do not recognize in any way, which should happen here, ever since MEN-7523."), crypt.Key)
 	assert.Error(t, err)
 	assert.Contains(t, errors.Cause(err).Error(), "invalid signature length")
+}
+
+func decodeSignature(t *testing.T, sig []byte) []byte {
+	raw, err := base64.StdEncoding.DecodeString(string(sig))
+	assert.NoError(t, err)
+	return raw
+}
+
+func TestECDSA256SignatureIsRaw(t *testing.T) {
+	msg := []byte("this is secret message")
+
+	// P-256 keeps the raw 64-byte r||s format older clients expect
+	s := mustCreateSigner(t, []byte(PrivateECDSAKey))
+	sig, err := s.Sign(msg)
+	assert.NoError(t, err)
+	assert.Len(t, decodeSignature(t, sig), 2*ecdsa256keySize)
+}
+
+func TestECDSA384(t *testing.T) {
+	msg := []byte("this is secret message")
+
+	s := mustCreateSigner(t, []byte(PrivateECDSA384))
+	sig, err := s.Sign(msg)
+	assert.NoError(t, err)
+	assert.NotNil(t, sig)
+
+	v := mustCreateVerifier(t, []byte(PublicECDSA384))
+	err = v.Verify(msg, sig)
+	assert.NoError(t, err)
+
+	// the signature is ASN.1 DER over the SHA-256 digest of the message
+	block, _ := pem.Decode([]byte(PublicECDSA384))
+	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	assert.NoError(t, err)
+	h := sha256.Sum256(msg)
+	assert.True(t, ecdsa.VerifyASN1(pub.(*ecdsa.PublicKey), h[:], decodeSignature(t, sig)))
+
+	// a signature over a different message
+	other, err := s.Sign([]byte("this is a different message"))
+	assert.NoError(t, err)
+	err = v.Verify(msg, other)
+	assert.Error(t, err)
+	assert.Contains(t, errors.Cause(err).Error(), "verification failed")
+
+	// a P-384 signature checked with a P-256 key
+	v = mustCreateVerifier(t, []byte(PublicECDSAKey))
+	err = v.Verify(msg, sig)
+	assert.Error(t, err)
+
+	// a P-256 signature checked with a P-384 key
+	s = mustCreateSigner(t, []byte(PrivateECDSAKey))
+	sig, err = s.Sign(msg)
+	assert.NoError(t, err)
+	v = mustCreateVerifier(t, []byte(PublicECDSA384))
+	err = v.Verify(msg, sig)
+	assert.Error(t, err)
+	assert.Contains(t, errors.Cause(err).Error(), "verification failed")
+}
+
+func TestECDSA384Raw(t *testing.T) {
+	r := ECDSA384{}
+	// use public key for signing
+	sig, err := r.Sign([]byte("my message"), PublicECDSA384)
+	assert.Error(t, err)
+	assert.Nil(t, sig)
+
+	// a P-256 key
+	crypt, err := GetKeyAndSignMethod([]byte(PrivateECDSAKey))
+	assert.NoError(t, err)
+	sig, err = r.Sign([]byte("my message"), crypt.Key)
+	assert.Error(t, err)
+	assert.Contains(t, errors.Cause(err).Error(), "invalid ecdsa curve size")
+	assert.Nil(t, sig)
+
+	// use private key for verification
+	err = r.Verify([]byte("my message"), []byte("signature"), PrivateECDSA384)
+	assert.Error(t, err)
+
+	crypt, err = GetKeyAndVerifyMethod([]byte(PublicECDSAKey))
+	assert.NoError(t, err)
+	err = r.Verify([]byte("my message"), []byte("signature"), crypt.Key)
+	assert.Error(t, err)
+	assert.Contains(t, errors.Cause(err).Error(), "invalid ecdsa curve size")
+
+	// a signature that is not ASN.1
+	crypt, err = GetKeyAndVerifyMethod([]byte(PublicECDSA384))
+	assert.NoError(t, err)
+	err = r.Verify([]byte("my message"), []byte("signature"), crypt.Key)
+	assert.Error(t, err)
+	assert.Contains(t, errors.Cause(err).Error(), "verification failed")
+}
+
+func TestECDSAUnsupportedCurve(t *testing.T) {
+	for _, curve := range []elliptic.Curve{elliptic.P224(), elliptic.P521()} {
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
+		assert.NoError(t, err)
+
+		sec1, err := x509.MarshalECPrivateKey(key)
+		assert.NoError(t, err)
+		pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+		assert.NoError(t, err)
+		pkix, err := x509.MarshalPKIXPublicKey(key.Public())
+		assert.NoError(t, err)
+
+		for _, block := range []*pem.Block{
+			{Type: "EC PRIVATE KEY", Bytes: sec1},
+			{Type: "PRIVATE KEY", Bytes: pkcs8},
+		} {
+			m, err := GetKeyAndSignMethod(pem.EncodeToMemory(block))
+			assert.Error(t, err)
+			assert.Nil(t, m)
+			assert.Contains(t, err.Error(), "unsupported ecdsa curve "+curve.Params().Name)
+		}
+
+		m, err := GetKeyAndVerifyMethod(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pkix}))
+		assert.Error(t, err)
+		assert.Nil(t, m)
+		assert.Contains(t, err.Error(), "unsupported ecdsa curve "+curve.Params().Name)
+	}
+}
+
+func TestECDSAPKCS8(t *testing.T) {
+	msg := []byte("this is secret message")
+	for _, c := range []struct {
+		curve  elliptic.Curve
+		method Crypto
+	}{
+		{elliptic.P256(), &ECDSA256{}},
+		{elliptic.P384(), &ECDSA384{}},
+	} {
+		key, err := ecdsa.GenerateKey(c.curve, rand.Reader)
+		assert.NoError(t, err)
+		pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+		assert.NoError(t, err)
+		pkix, err := x509.MarshalPKIXPublicKey(key.Public())
+		assert.NoError(t, err)
+
+		priv := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+		m, err := GetKeyAndSignMethod(priv)
+		assert.NoError(t, err)
+		assert.IsType(t, c.method, m.Method)
+
+		sig, err := mustCreateSigner(t, priv).Sign(msg)
+		assert.NoError(t, err)
+		pub := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pkix})
+		assert.NoError(t, mustCreateVerifier(t, pub).Verify(msg, sig))
+	}
 }

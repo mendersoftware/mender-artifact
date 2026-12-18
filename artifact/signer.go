@@ -17,6 +17,7 @@ package artifact
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -130,6 +131,58 @@ func (e *ECDSA256) Verify(message, sig []byte, key interface{}) error {
 
 }
 
+// ECDSA384 Crypto interface implementation. The signature is the ASN.1 DER
+// encoding of (r, s) over the SHA-256 digest of the message, which is what
+// OpenSSL's EVP_PKEY_verify, and therefore the Mender client, accepts.
+type ECDSA384 struct{}
+
+func (e *ECDSA384) Sign(message []byte, key interface{}) ([]byte, error) {
+	ecdsaKey, ok := key.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("signer: invalid private key")
+	}
+	if ecdsaKey.Curve != elliptic.P384() {
+		return nil, errors.New("signer: invalid ecdsa curve size")
+	}
+
+	h := sha256.Sum256(message)
+	sig, err := ecdsa.SignASN1(rand.Reader, ecdsaKey, h[:])
+	if err != nil {
+		return nil, errors.Wrap(err, "signer: error signing message")
+	}
+	return sig, nil
+}
+
+func (e *ECDSA384) Verify(message, sig []byte, key interface{}) error {
+	ecdsaKey, ok := key.(*ecdsa.PublicKey)
+	if !ok {
+		return errors.New("signer: invalid ecdsa public key")
+	}
+	if ecdsaKey.Curve != elliptic.P384() {
+		return errors.New("signer: invalid ecdsa curve size")
+	}
+
+	h := sha256.Sum256(message)
+	if !ecdsa.VerifyASN1(ecdsaKey, h[:], sig) {
+		return errors.New("signer: verification failed")
+	}
+	return nil
+}
+
+// ecdsaMethod returns the Crypto implementation for an ECDSA key on the given
+// curve: P-256 keeps the raw r||s signature format, P-384 uses ASN.1 DER.
+func ecdsaMethod(curve elliptic.Curve) (Crypto, error) {
+	switch curve {
+	case elliptic.P256():
+		return new(ECDSA256), nil
+	case elliptic.P384():
+		return new(ECDSA384), nil
+	default:
+		return nil, errors.Errorf("signer: unsupported ecdsa curve %s; "+
+			"only P-256 and P-384 are supported", curve.Params().Name)
+	}
+}
+
 func MarshalECDSASignature(r, s *big.Int) ([]byte, error) {
 	// we serialize the r and s into one array where the first
 	// half is the r and the other one s;
@@ -180,8 +233,8 @@ func UnmarshalECDSASignature(sig []byte) (r, s *big.Int, e error) {
 		len(sig) <= ecdsa256Asn1SizeBytes+ecdsa256Asn1Padding {
 		return UnmarshalECDSASignatureASN1(sig)
 	}
-	return nil, nil, errors.Errorf("signer: invalid signature length: %d. "+
-		"For ECDSA only P-256 is supported.", len(sig))
+	return nil, nil, errors.Errorf("signer: invalid signature length: %d "+
+		"for an ECDSA P-256 key", len(sig))
 }
 
 func UnmarshalECDSASignatureASN1(sig []byte) (r *big.Int, s *big.Int, err error) {
@@ -226,7 +279,7 @@ type SigningMethod struct {
 }
 
 // PKISigner implements public-key encryption and supports X.509-encodded keys.
-// For now both RSA and 256 bits ECDSA are supported.
+// RSA and ECDSA P-256 and P-384 keys are supported.
 type PKISigner struct {
 	signMethod, verifyMethod *SigningMethod
 }
@@ -317,7 +370,11 @@ func GetKeyAndVerifyMethod(keyPEM []byte) (*SigningMethod, error) {
 	case *rsa.PublicKey:
 		return &SigningMethod{Key: pub, Method: new(RSA)}, nil
 	case *ecdsa.PublicKey:
-		return &SigningMethod{Key: pub, Method: new(ECDSA256)}, nil
+		method, err := ecdsaMethod(pub.Curve)
+		if err != nil {
+			return nil, err
+		}
+		return &SigningMethod{Key: pub, Method: method}, nil
 	default:
 		return nil, errors.Errorf("unsupported public key type: %v", pub)
 	}
@@ -344,7 +401,11 @@ func GetKeyAndSignMethod(keyPEM []byte) (*SigningMethod, error) {
 		if keyErr != nil {
 			return nil, errors.Wrap(err, "signer: can not extract public ECDSA key")
 		}
-		return &SigningMethod{Key: ecdsaKey, Public: pub, Method: new(ECDSA256)}, nil
+		method, err := ecdsaMethod(ecdsaKey.Curve)
+		if err != nil {
+			return nil, err
+		}
+		return &SigningMethod{Key: ecdsaKey, Public: pub, Method: method}, nil
 	}
 
 	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
@@ -354,7 +415,11 @@ func GetKeyAndSignMethod(keyPEM []byte) (*SigningMethod, error) {
 			if keyErr != nil {
 				return nil, errors.Wrap(err, "signer: can not extract public ECDSA key")
 			}
-			return &SigningMethod{Key: ecdsaKey, Public: pub, Method: new(ECDSA256)}, nil
+			method, err := ecdsaMethod(ecdsaKey.Curve)
+			if err != nil {
+				return nil, err
+			}
+			return &SigningMethod{Key: ecdsaKey, Public: pub, Method: method}, nil
 		}
 	}
 
