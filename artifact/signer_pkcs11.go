@@ -1,4 +1,4 @@
-// Copyright 2022 Northern.tech AS
+// Copyright 2026 Northern.tech AS
 //
 //    Licensed under the Apache License, Version 2.0 (the "License");
 //    you may not use this file except in compliance with the License.
@@ -21,36 +21,39 @@ import (
 	"encoding/base64"
 	"strings"
 
-	"github.com/mendersoftware/openssl"
 	"github.com/pkg/errors"
 )
 
 const (
 	pkcs11URIPrefix = "pkcs11:"
-	pkcsEngineId    = "pkcs11"
+	pkcsEngineID    = "pkcs11"
 )
 
+// PKCS11Signer signs and verifies artifacts with a private key held on a
+// PKCS#11 token, reached through the OpenSSL "pkcs11" engine via a thin cgo
+// binding to the system libcrypto (see pkcs11_engine.go).
 type PKCS11Signer struct {
-	Key openssl.PrivateKey
+	key *enginePKCS11Key
 }
 
 func NewPKCS11Signer(pkcsKey string) (*PKCS11Signer, error) {
 	if len(pkcsKey) == 0 {
 		return nil, errors.New("PKCS#11 signer: missing key")
 	}
+	if !strings.HasPrefix(pkcsKey, pkcs11URIPrefix) {
+		return nil, errors.New("PKCS#11 signer: PKCS#11 URI prefix not found")
+	}
 
-	key, err := loadPrivateKey(pkcsKey, pkcsEngineId)
+	key, err := loadEnginePKCS11Key(pkcsEngineID, pkcsKey)
 	if err != nil {
 		return nil, errors.Wrap(err, "PKCS#11: failed to load private key")
 	}
 
-	return &PKCS11Signer{
-		Key: key,
-	}, nil
+	return &PKCS11Signer{key: key}, nil
 }
 
 func (s *PKCS11Signer) Sign(message []byte) ([]byte, error) {
-	sig, err := s.Key.SignPKCS1v15(openssl.SHA256_Method, message[:])
+	sig, err := s.key.sign(message)
 	if err != nil {
 		return nil, errors.Wrap(err, "PKCS#11 signer: error signing image")
 	}
@@ -66,26 +69,9 @@ func (s *PKCS11Signer) Verify(message, sig []byte) error {
 	if err != nil {
 		return errors.Wrap(err, "signer: error decoding signature")
 	}
-	err = s.Key.VerifyPKCS1v15(openssl.SHA256_Method, message[:], dec[:decLen])
-	return errors.Wrap(err, "failed to verify PKCS#11 signature")
-}
 
-var engineLoadPrivateKeyFunc = openssl.EngineLoadPrivateKey
-
-func loadPrivateKey(keyFile string, engineId string) (key openssl.PrivateKey, err error) {
-	if strings.HasPrefix(keyFile, pkcs11URIPrefix) {
-		engine, err := openssl.EngineById(engineId)
-		if err != nil {
-			return nil, err
-		}
-
-		key, err = engineLoadPrivateKeyFunc(engine, keyFile)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		return nil, errors.New("PKCS#11 URI prefix not found")
-	}
-
-	return key, nil
+	return errors.Wrap(
+		s.key.verify(message, dec[:decLen]),
+		"failed to verify PKCS#11 signature",
+	)
 }

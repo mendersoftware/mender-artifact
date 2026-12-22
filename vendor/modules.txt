@@ -278,10 +278,6 @@ github.com/lestrrat-go/option
 # github.com/mattn/go-isatty v0.0.20
 ## explicit; go 1.15
 github.com/mattn/go-isatty
-# github.com/mendersoftware/openssl v1.1.1-0.20260805091553-4b9336aa0818
-## explicit
-github.com/mendersoftware/openssl
-github.com/mendersoftware/openssl/utils
 # github.com/mendersoftware/progressbar v0.0.4
 ## explicit; go 1.17
 github.com/mendersoftware/progressbar
