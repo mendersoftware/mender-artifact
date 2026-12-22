@@ -15,7 +15,6 @@ require (
 	github.com/klauspost/pgzip v1.2.6
 	github.com/lestrrat-go/jwx v1.2.31
 	github.com/lestrrat-go/jwx/v2 v2.1.4
-	github.com/mendersoftware/openssl v1.1.1-0.20260805091553-4b9336aa0818
 	github.com/mendersoftware/progressbar v0.0.4
 	github.com/minio/sha256-simd v1.0.1
 	github.com/pkg/errors v0.9.1
